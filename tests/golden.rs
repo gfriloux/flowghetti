@@ -1,10 +1,11 @@
 //! Golden tests: run the full pipeline on each fixture in `tests/fixtures/` and
-//! compare the rendered DOT against `tests/golden/<name>.dot`.
+//! compare the rendered DOT against `tests/golden/<name>.dot`, and the draw.io
+//! export against `tests/golden/<name>.drawio`.
 //!
 //! Regenerate the golden files intentionally with `just bless` (sets `BLESS=1`),
 //! then review the diff.
 
-use flowghetti::render::ThemeChoice;
+use flowghetti::render::{Format, ThemeChoice};
 use std::path::Path;
 
 #[test]
@@ -25,8 +26,15 @@ fn golden_fixtures() {
 
     let mut failures = Vec::new();
     for name in &names {
-        let actual = flowghetti::run(&fixtures.join(name), "LR", ThemeChoice::Light, false, None)
-            .unwrap_or_else(|err| panic!("pipeline failed on fixture {name}: {err}"));
+        let actual = flowghetti::run(
+            &fixtures.join(name),
+            Format::Dot,
+            "LR",
+            ThemeChoice::Light,
+            false,
+            None,
+        )
+        .unwrap_or_else(|err| panic!("pipeline failed on fixture {name}: {err}"));
         let golden = golden_dir.join(format!("{name}.dot"));
 
         if bless {
@@ -57,7 +65,7 @@ fn golden_dark_theme() {
     let fixture = root.join("tests/fixtures/dalim_cluster");
     let golden = root.join("tests/golden/dalim_cluster.dark.dot");
 
-    let actual = flowghetti::run(&fixture, "LR", ThemeChoice::Dark, false, None)
+    let actual = flowghetti::run(&fixture, Format::Dot, "LR", ThemeChoice::Dark, false, None)
         .unwrap_or_else(|err| panic!("pipeline failed on dark fixture: {err}"));
 
     if bless {
@@ -86,7 +94,7 @@ fn golden_legend() {
     let fixture = root.join("tests/fixtures/basique");
     let golden = root.join("tests/golden/basique.legend.dot");
 
-    let actual = flowghetti::run(&fixture, "LR", ThemeChoice::Light, true, None)
+    let actual = flowghetti::run(&fixture, Format::Dot, "LR", ThemeChoice::Light, true, None)
         .unwrap_or_else(|err| panic!("pipeline failed on legend fixture: {err}"));
 
     if bless {
@@ -117,6 +125,7 @@ fn golden_title() {
 
     let actual = flowghetti::run(
         &fixture,
+        Format::Dot,
         "LR",
         ThemeChoice::Light,
         false,
@@ -139,4 +148,67 @@ fn golden_title() {
         expected, actual,
         "title golden mismatch — review and `just bless`"
     );
+}
+
+/// Run one pipeline configuration and compare it with (or, under `BLESS`,
+/// write it to) a golden file.
+fn check_golden(fixture: &str, golden: &str, format: Format, rankdir: &str, theme: ThemeChoice) {
+    check_golden_titled(fixture, golden, format, rankdir, theme, None);
+}
+
+fn check_golden_titled(
+    fixture: &str,
+    golden: &str,
+    format: Format,
+    rankdir: &str,
+    theme: ThemeChoice,
+    title: Option<&str>,
+) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let golden = root.join("tests/golden").join(golden);
+    let actual = flowghetti::run(
+        &root.join("tests/fixtures").join(fixture),
+        format,
+        rankdir,
+        theme,
+        false,
+        title,
+    )
+    .unwrap_or_else(|err| panic!("pipeline failed on fixture {fixture}: {err}"));
+
+    if std::env::var_os("BLESS").is_some() {
+        std::fs::write(&golden, &actual).expect("should write golden file");
+        return;
+    }
+    let expected = std::fs::read_to_string(&golden)
+        .unwrap_or_else(|_| panic!("missing golden {} — run `just bless`", golden.display()));
+    assert!(
+        expected == actual,
+        "golden mismatch for {} — review and run `just bless` if intended",
+        golden.display()
+    );
+}
+
+/// Every fixture is also exported to draw.io. The layout is deterministic, so
+/// the positioned file is compared byte for byte like the DOT.
+#[test]
+fn golden_fixtures_drawio() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut names: Vec<String> = std::fs::read_dir(&fixtures)
+        .expect("tests/fixtures should exist")
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert!(!names.is_empty(), "no fixtures found in tests/fixtures");
+    for name in &names {
+        check_golden(
+            name,
+            &format!("{name}.drawio"),
+            Format::Drawio,
+            "LR",
+            ThemeChoice::Light,
+        );
+    }
 }

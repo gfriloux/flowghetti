@@ -8,8 +8,37 @@ mod dot;
 mod drawio;
 
 pub use dot::to_dot;
+pub use drawio::to_drawio;
 
-use crate::model::{GroupKind, PortSpec};
+use crate::model::{Graph, GroupKind, PortSpec};
+
+/// The output format. Selected at the CLI; carries no clap dependency so
+/// `render` stays independent of the interface layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Format {
+    /// Graphviz DOT: `dot` does the layout.
+    #[default]
+    Dot,
+    /// A draw.io file, already laid out.
+    Drawio,
+}
+
+/// Render the graph in the requested format.
+///
+/// The legend only exists in DOT: the draw.io export ignores `legend`.
+pub fn render(
+    graph: &Graph,
+    format: Format,
+    rankdir: &str,
+    theme: ThemeChoice,
+    legend: bool,
+    title: Option<&str>,
+) -> crate::Result<String> {
+    match format {
+        Format::Dot => Ok(to_dot(graph, rankdir, theme, legend, title)),
+        Format::Drawio => to_drawio(graph, rankdir, theme, title),
+    }
+}
 
 /// Which named palette to render with. Selected at the CLI; carries no clap
 /// dependency so `render` stays independent of the interface layer.

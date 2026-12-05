@@ -1,6 +1,6 @@
 use clap::Parser;
 use flowghetti::cli::{self, Cli};
-use flowghetti::render::ThemeChoice;
+use flowghetti::render::{Format, ThemeChoice};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -9,15 +9,20 @@ fn main() -> ExitCode {
         cli::Theme::Light => ThemeChoice::Light,
         cli::Theme::Dark => ThemeChoice::Dark,
     };
+    let format = match cli.format {
+        cli::Format::Dot => Format::Dot,
+        cli::Format::Drawio => Format::Drawio,
+    };
     match flowghetti::run(
         &cli.dir,
+        format,
         &cli.rankdir,
         theme,
         cli.legend,
         cli.title.as_deref(),
     ) {
-        Ok(dot) => {
-            print!("{dot}");
+        Ok(output) => {
+            print!("{output}");
             ExitCode::SUCCESS
         }
         Err(err) => {

@@ -1,7 +1,7 @@
 # flowghetti
 
-Export [glowwiththeflow](https://www.github.com/gfriloux/glowwiththeflow) Terraform code to a Graphviz
-network-flow diagram, by **static analysis** of the HCL — no `terraform`, no
+Export [glowwiththeflow](https://www.github.com/gfriloux/glowwiththeflow) Terraform code to a
+network-flow diagram (Graphviz DOT or draw.io), by **static analysis** of the HCL — no `terraform`, no
 AWS, no network.
 
 flowghetti reads a Terraform root directory, finds the glowwiththeflow module
@@ -40,6 +40,34 @@ the inside and the outside read at a glance. Named zones (see
 External into their own labelled clusters.
 
 The tool prints DOT to stdout; rendering is delegated to Graphviz (`dot`).
+
+### draw.io export
+
+`--format drawio` prints a draw.io file instead of DOT. Use it when a graph has
+too many flows for `dot` to stay readable.
+
+```bash
+flowghetti --format drawio path/to/terraform > flows.drawio
+
+# render it with the draw.io desktop CLI...
+drawio -x -f png -o flows.png flows.drawio
+# ...or open flows.drawio in draw.io and rearrange it by hand
+```
+
+What differs from the DOT output:
+
+- flowghetti places the boxes and routes the arrows itself, at right angles and
+  around the boxes. Nothing is left for draw.io to lay out, and the same input
+  always gives the same file.
+- Resources with a known AWS type are drawn with their AWS architecture icon;
+  the VPC is drawn as the AWS group frame. Other types keep a plain box.
+- Flows sharing a source and a destination are drawn as one arrow carrying one
+  label line per flow.
+- Zones outside the VPC sit in the first column, so entry points read in the
+  flow direction; outbound flows loop back to them around the VPC.
+- Zones are real draw.io containers: moving one moves what it holds.
+
+Neither Graphviz nor draw.io is needed to produce the file.
 
 ## Directives (`local.flowghetti`)
 
@@ -121,7 +149,7 @@ parse (HCL) -> resolve (refs) -> build (domain graph) -> render (DOT)
 - **build** — assemble the domain graph: apply the `local.flowghetti` directives
   (merge resources, route endpoints into named zones), dedupe external endpoints,
   one edge per flow, group nodes into VPC / named / External zones.
-- **render** — emit deterministic Graphviz DOT.
+- **render** — emit deterministic Graphviz DOT, or a laid-out draw.io file.
 
 See [`DESIGN.md`](DESIGN.md) for the architecture and invariants, and
 [`PROCEDURE_PLANS.md`](PROCEDURE_PLANS.md) for the maintenance procedures.

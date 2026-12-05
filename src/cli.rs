@@ -13,16 +13,30 @@ pub enum Theme {
     Dark,
 }
 
+/// The output format.
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+pub enum Format {
+    /// Graphviz DOT, to pipe into `dot` (default).
+    #[default]
+    Dot,
+    /// A draw.io file: boxes placed, arrows routed, AWS icons.
+    Drawio,
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "flowghetti",
-    about = "Export glowwiththeflow Terraform code to a Graphviz network-flow graph"
+    about = "Export glowwiththeflow Terraform code to a network-flow graph (Graphviz DOT or draw.io)"
 )]
 pub struct Cli {
     /// Terraform root directory to analyse.
     pub dir: PathBuf,
 
-    /// Graph orientation passed to Graphviz (rankdir): LR, TB, RL, BT.
+    /// Output format: dot (default) or drawio.
+    #[arg(long, value_enum, default_value = "dot")]
+    pub format: Format,
+
+    /// Graph orientation (Graphviz rankdir): LR, TB, RL, BT.
     #[arg(long, default_value = "LR")]
     pub rankdir: String,
 

@@ -29,4 +29,7 @@ pub enum Error {
         "no glowwiththeflow module found: expected a `module` block declaring both `ressources` and `flows`"
     )]
     NoModule,
+
+    #[error("draw.io layout failed: {0} (try --format dot)")]
+    Layout(String),
 }

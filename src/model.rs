@@ -37,6 +37,7 @@ pub struct Group {
 
 /// The semantic category of a [`Group`]. Drives the cluster's palette; carries
 /// no colour itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupKind {
     /// A VPC the internal resources live in.
     Vpc,

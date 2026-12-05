@@ -5,6 +5,7 @@
 //! submodule and is the only place that knows its output syntax.
 
 mod dot;
+mod drawio;
 
 pub use dot::to_dot;
 
@@ -22,6 +23,7 @@ pub enum ThemeChoice {
 /// The semantic category of an internal resource, derived from its (free-form)
 /// AWS type. Purely about *what* a resource is — carries no colour. A [`Theme`]
 /// turns a category into a concrete node style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ResourceCategory {
     LoadBalancer,
     Database,
@@ -76,6 +78,7 @@ pub(super) fn classify(type_: &str) -> ResourceCategory {
 /// The semantic category of a flow, derived from its protocol and port. Purely
 /// about *what kind* of flow it is — carries no colour. A [`Theme`] turns a
 /// category into a concrete edge style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EdgeCategory {
     /// Secure web (HTTPS).
     Secure,

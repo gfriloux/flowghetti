@@ -19,12 +19,33 @@ pub(super) fn write(
     scene: &Scene,
     placement: &Placement,
     theme: &Theme,
-    _title: Option<&str>,
+    title: Option<&str>,
 ) -> String {
-    let mut out = String::from(
-        "<mxfile><diagram name=\"flows\"><mxGraphModel grid=\"0\" page=\"0\"><root>\
-         <mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/>\n",
+    let background = match theme.bg {
+        Some(colour) => format!(" background=\"{colour}\""),
+        None => String::new(),
+    };
+    let mut out = format!(
+        "<mxfile><diagram name=\"flows\"><mxGraphModel grid=\"0\" page=\"0\"{background}><root>\
+         <mxCell id=\"0\"/><mxCell id=\"1\" parent=\"0\"/>\n"
     );
+
+    // The title sits above the diagram, spanning its width.
+    if let Some(title) = title {
+        let font = match theme.node_font {
+            Some(colour) => format!("fontColor={colour};"),
+            None => String::new(),
+        };
+        let style =
+            format!("text;html=0;align=center;verticalAlign=middle;fontSize=16;fontStyle=1;{font}");
+        let at = Rect {
+            x: 0.0,
+            y: -44.0,
+            w: placement.width,
+            h: 32.0,
+        };
+        out.push_str(&vertex("title", title, None, &style, "1", at));
+    }
 
     for (z, zone) in scene.zones.iter().enumerate() {
         let style = zone_style(zone.kind, theme);

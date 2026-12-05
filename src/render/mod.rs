@@ -351,3 +351,37 @@ impl Theme {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Node, NodeKind};
+
+    #[test]
+    fn drawio_export_ignores_the_legend() {
+        let graph = Graph {
+            nodes: vec![Node {
+                id: "cidr:10.0.0.0/8".to_string(),
+                label: "10.0.0.0/8".to_string(),
+                tooltip: None,
+                kind: NodeKind::Cidr,
+                group: None,
+            }],
+            edges: vec![],
+            groups: vec![],
+        };
+        let run = |legend| {
+            render(
+                &graph,
+                Format::Drawio,
+                "LR",
+                ThemeChoice::Light,
+                legend,
+                None,
+            )
+            .unwrap()
+        };
+        assert_eq!(run(true), run(false));
+        assert!(!run(true).contains("legend"));
+    }
+}

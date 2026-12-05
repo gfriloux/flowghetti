@@ -67,6 +67,10 @@ What differs from the DOT output:
   flow direction; outbound flows loop back to them around the VPC.
 - Zones are real draw.io containers: moving one moves what it holds.
 
+`--rankdir`, `--theme` and `--title` work as they do for DOT. AWS icons and the
+VPC frame keep the AWS colours in both themes. `--legend` has no draw.io
+equivalent yet: it is ignored with a warning.
+
 Neither Graphviz nor draw.io is needed to produce the file.
 
 ## Directives (`local.flowghetti`)

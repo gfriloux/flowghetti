@@ -212,3 +212,31 @@ fn golden_fixtures_drawio() {
         );
     }
 }
+
+/// The draw.io export honours the same options as the DOT one (bar the
+/// legend): dark palette, title, and flow direction.
+#[test]
+fn golden_drawio_options() {
+    check_golden(
+        "dalim_cluster",
+        "dalim_cluster.dark.drawio",
+        Format::Drawio,
+        "LR",
+        ThemeChoice::Dark,
+    );
+    check_golden(
+        "basique",
+        "basique.tb.drawio",
+        Format::Drawio,
+        "TB",
+        ThemeChoice::Light,
+    );
+    check_golden_titled(
+        "basique",
+        "basique.title.drawio",
+        Format::Drawio,
+        "LR",
+        ThemeChoice::Light,
+        Some("staging / eu-west-1"),
+    );
+}

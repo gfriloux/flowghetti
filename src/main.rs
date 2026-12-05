@@ -13,6 +13,9 @@ fn main() -> ExitCode {
         cli::Format::Dot => Format::Dot,
         cli::Format::Drawio => Format::Drawio,
     };
+    if cli.legend && format == Format::Drawio {
+        eprintln!("flowghetti: --legend is not supported with --format drawio; ignored");
+    }
     match flowghetti::run(
         &cli.dir,
         format,

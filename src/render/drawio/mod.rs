@@ -182,6 +182,33 @@ mod tests {
         assert_eq!(chain("ZZ"), chain("LR"));
     }
 
+    fn titled(title: Option<&str>, theme: ThemeChoice) -> String {
+        let graph = Graph {
+            nodes: vec![ec2("a", "a", None), ec2("b", "b", None)],
+            edges: vec![flow("a", "b", 443)],
+            groups: vec![],
+        };
+        to_drawio(&graph, "LR", theme, title).unwrap()
+    }
+
+    #[test]
+    fn title_is_opt_in_and_escaped() {
+        assert!(!titled(None, ThemeChoice::Light).contains(r#"id="title""#));
+        let out = titled(Some("staging & prod"), ThemeChoice::Light);
+        assert!(out.contains(r#"id="title" value="staging &amp; prod""#));
+    }
+
+    #[test]
+    fn dark_theme_sets_the_canvas_and_keeps_aws_colours() {
+        let light = titled(Some("t"), ThemeChoice::Light);
+        let dark = titled(Some("t"), ThemeChoice::Dark);
+        assert!(!light.contains("background="));
+        assert!(dark.contains(r##"background="#1e1f24""##));
+        // Icons keep the AWS brand colour; their text turns light.
+        assert!(dark.contains("fillColor=#ED7100"));
+        assert!(dark.contains("fontColor=#f0f0f0"));
+    }
+
     #[test]
     fn output_is_deterministic() {
         let graph = || {

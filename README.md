@@ -133,3 +133,7 @@ nix develop          # Rust toolchain, just, graphviz
 just ci              # fmt + clippy + test + build
 just bless           # regenerate golden test files (then review the diff)
 ```
+
+## License
+
+Apache-2.0 — see [`LICENSE`](LICENSE).

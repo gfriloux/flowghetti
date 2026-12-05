@@ -1,0 +1,111 @@
+digraph flows {
+  rankdir=LR;
+  node [fontname="sans-serif", penwidth=1.6, gradientangle=270];
+  edge [fontname="sans-serif", penwidth=1.4];
+  subgraph "cluster_vpc_vpc-dense" {
+    label="VPC vpc-dense";
+    labelloc=t;
+    fontsize=12;
+    style="rounded,filled";
+    fillcolor="#eef4ff";
+    color="#3b7dd8";
+    fontcolor="#2e6fd8";
+    "res:api" [label="api\n(ecs)", shape=box, style="filled,rounded", fillcolor="#eaf3ff:#cfe8ff", color="#3b7dd8"];
+    "res:auth" [label="auth\n(ec2)", shape=box, style="filled,rounded", fillcolor="#eaf3ff:#cfe8ff", color="#3b7dd8"];
+    "res:authdb" [label="auth-db\n(rds)", shape=cylinder, style="filled", fillcolor="#fff0d6:#ffd699", color="#d98a1f"];
+    "res:bastion" [label="bastion\n(ec2)", shape=box, style="filled,rounded", fillcolor="#eaf3ff:#cfe8ff", color="#3b7dd8"];
+    "res:cache" [label="cache\n(ec2)", shape=box, style="filled,rounded", fillcolor="#eaf3ff:#cfe8ff", color="#3b7dd8"];
+    "res:intnlb" [label="internal-nlb\n(nlb)", shape=ellipse, style="filled", fillcolor="#e2f7e2:#bfeec0", color="#2e9e4f"];
+    "res:maindb" [label="main-db\n(rds)", shape=cylinder, style="filled", fillcolor="#fff0d6:#ffd699", color="#d98a1f"];
+    "res:monitor" [label="monitoring\n(ec2)", shape=box, style="filled,rounded", fillcolor="#eaf3ff:#cfe8ff", color="#3b7dd8"];
+    "res:pubalb" [label="public-alb\n(alb)", shape=ellipse, style="filled", fillcolor="#e2f7e2:#bfeec0", color="#2e9e4f"];
+    "res:queue" [label="queue\n(ec2)", shape=box, style="filled,rounded", fillcolor="#eaf3ff:#cfe8ff", color="#3b7dd8"];
+    "res:search" [label="search\n(ec2)", shape=box, style="filled,rounded", fillcolor="#eaf3ff:#cfe8ff", color="#3b7dd8"];
+    "res:thumbs" [label="thumbnailer\n(lambda)", shape=component, style="filled", fillcolor="#f6e6ff:#e9ccff", color="#9b51e0"];
+    "res:web1" [label="web-1\n(ec2)", shape=box, style="filled,rounded", fillcolor="#eaf3ff:#cfe8ff", color="#3b7dd8"];
+    "res:web2" [label="web-2\n(ec2)", shape=box, style="filled,rounded", fillcolor="#eaf3ff:#cfe8ff", color="#3b7dd8"];
+    "res:worker" [label="worker\n(ecs)", shape=box, style="filled,rounded", fillcolor="#eaf3ff:#cfe8ff", color="#3b7dd8"];
+  }
+  subgraph "cluster_Office" {
+    label="Office";
+    labelloc=t;
+    fontsize=12;
+    style="rounded,filled";
+    fillcolor="#e6f5f3";
+    color="#2aa39a";
+    fontcolor="#1f857d";
+    "cidr:198.51.100.0/24" [label="198.51.100.0/24", shape=note, style="filled", fillcolor="#f7f7f7", color="#9aa0a6", tooltip="local.office_cidr"];
+  }
+  subgraph "cluster_VPN" {
+    label="VPN";
+    labelloc=t;
+    fontsize=12;
+    style="rounded,filled";
+    fillcolor="#e6f5f3";
+    color="#2aa39a";
+    fontcolor="#1f857d";
+    "cidr:203.0.113.0/24" [label="203.0.113.0/24", shape=note, style="filled", fillcolor="#f7f7f7", color="#9aa0a6", tooltip="local.vpn_cidr"];
+  }
+  subgraph "cluster_external" {
+    label="External";
+    labelloc=t;
+    fontsize=12;
+    style="rounded,filled";
+    fillcolor="#f0f0f0";
+    color="#9aa0a6";
+    fontcolor="#5f6b7a";
+    "cidr:0.0.0.0/0" [label="0.0.0.0/0", shape=note, style="filled", fillcolor="#f7f7f7", color="#9aa0a6"];
+    "cidr:192.0.2.16/28" [label="192.0.2.16/28", shape=note, style="filled", fillcolor="#f7f7f7", color="#9aa0a6", tooltip="local.partner_cidr"];
+    "cidr:192.0.2.200/32" [label="192.0.2.200/32", shape=note, style="filled", fillcolor="#f7f7f7", color="#9aa0a6", tooltip="local.smtp_cidr"];
+  }
+  "cidr:0.0.0.0/0" -> "res:pubalb" [label="tcp/443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "cidr:192.0.2.16/28" -> "res:intnlb" [label="tcp/443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "cidr:198.51.100.0/24" -> "res:bastion" [label="tcp/22", color="#d98a1f", fontcolor="#d98a1f"];
+  "cidr:198.51.100.0/24" -> "res:pubalb" [label="tcp/8443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "cidr:203.0.113.0/24" -> "res:bastion" [label="tcp/22", color="#d98a1f", fontcolor="#d98a1f"];
+  "cidr:203.0.113.0/24" -> "res:monitor" [label="tcp/443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "res:api" -> "res:auth" [label="tcp/8443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "res:api" -> "res:cache" [label="tcp/6379", color="#2e9e4f", fontcolor="#2e9e4f"];
+  "res:api" -> "res:maindb" [label="tcp/5432", color="#2e9e4f", fontcolor="#2e9e4f"];
+  "res:api" -> "res:queue" [label="tcp/15672", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:api" -> "res:queue" [label="tcp/5672", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:api" -> "res:search" [label="tcp/9200", color="#2e9e4f", fontcolor="#2e9e4f"];
+  "res:api" -> "res:search" [label="tcp/9300", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:api" -> "res:thumbs" [label="tcp/443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "res:auth" -> "cidr:198.51.100.0/24" [label="tcp/636", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:auth" -> "res:authdb" [label="tcp/5432", color="#2e9e4f", fontcolor="#2e9e4f"];
+  "res:auth" -> "res:cache" [label="tcp/6379", color="#2e9e4f", fontcolor="#2e9e4f"];
+  "res:bastion" -> "res:auth" [label="tcp/22", color="#d98a1f", fontcolor="#d98a1f"];
+  "res:bastion" -> "res:authdb" [label="tcp/5432", color="#2e9e4f", fontcolor="#2e9e4f"];
+  "res:bastion" -> "res:maindb" [label="tcp/5432", color="#2e9e4f", fontcolor="#2e9e4f"];
+  "res:bastion" -> "res:search" [label="tcp/22", color="#d98a1f", fontcolor="#d98a1f"];
+  "res:bastion" -> "res:web1" [label="tcp/22", color="#d98a1f", fontcolor="#d98a1f"];
+  "res:bastion" -> "res:web2" [label="tcp/22", color="#d98a1f", fontcolor="#d98a1f"];
+  "res:intnlb" -> "res:api" [label="tcp/8443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "res:monitor" -> "cidr:0.0.0.0/0" [label="all", color="#d64545", fontcolor="#d64545", style="bold,dashed", penwidth=2.2];
+  "res:monitor" -> "res:api" [label="tcp/9102", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:monitor" -> "res:auth" [label="tcp/9100", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:monitor" -> "res:cache" [label="tcp/9100", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:monitor" -> "res:maindb" [label="tcp/9187", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:monitor" -> "res:queue" [label="tcp/9100", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:monitor" -> "res:search" [label="tcp/9100", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:monitor" -> "res:web1" [label="tcp/9100", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:monitor" -> "res:web2" [label="tcp/9100", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:monitor" -> "res:worker" [label="tcp/9102", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:pubalb" -> "res:web1" [label="tcp/8080", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:pubalb" -> "res:web2" [label="tcp/8080", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:thumbs" -> "cidr:0.0.0.0/0" [label="tcp/443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "res:thumbs" -> "res:maindb" [label="tcp/5432", color="#2e9e4f", fontcolor="#2e9e4f"];
+  "res:web1" -> "res:auth" [label="tcp/8443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "res:web1" -> "res:cache" [label="tcp/6379", color="#2e9e4f", fontcolor="#2e9e4f"];
+  "res:web1" -> "res:intnlb" [label="tcp/443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "res:web2" -> "res:auth" [label="tcp/8443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "res:web2" -> "res:cache" [label="tcp/6379", color="#2e9e4f", fontcolor="#2e9e4f"];
+  "res:web2" -> "res:intnlb" [label="tcp/443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "res:worker" -> "cidr:192.0.2.200/32" [label="tcp/587", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:worker" -> "res:api" [label="tcp/8443", color="#2e6fd8", fontcolor="#2e6fd8", penwidth=2.2];
+  "res:worker" -> "res:cache" [label="tcp/6379", color="#2e9e4f", fontcolor="#2e9e4f"];
+  "res:worker" -> "res:maindb" [label="tcp/5432", color="#2e9e4f", fontcolor="#2e9e4f"];
+  "res:worker" -> "res:queue" [label="tcp/5672", color="#5f6b7a", fontcolor="#5f6b7a"];
+  "res:worker" -> "res:search" [label="tcp/9200", color="#2e9e4f", fontcolor="#2e9e4f"];
+}

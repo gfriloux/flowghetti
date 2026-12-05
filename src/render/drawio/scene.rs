@@ -16,7 +16,8 @@ pub(super) struct Size {
 pub(super) struct Scene {
     /// Same order as `Graph::groups`.
     pub(super) zones: Vec<Zone>,
-    /// Same order as `Graph::nodes`.
+    /// Same order as `Graph::nodes`, followed by one cell per flow endpoint
+    /// that names no node.
     pub(super) cells: Vec<Cell>,
     /// Sorted by `(from, to)`.
     pub(super) arrows: Vec<Arrow>,
@@ -146,7 +147,7 @@ pub(super) fn build(graph: &Graph) -> Scene {
         })
         .collect();
 
-    let cells = graph
+    let mut cells: Vec<Cell> = graph
         .nodes
         .iter()
         .map(|node| {
@@ -195,18 +196,32 @@ pub(super) fn build(graph: &Graph) -> Scene {
 
     // Flows sharing both ends are drawn as one arrow. The map keeps the arrows
     // sorted by `(from, to)`.
-    let index: BTreeMap<&str, usize> = graph
+    let mut index: BTreeMap<&str, usize> = graph
         .nodes
         .iter()
         .enumerate()
         .map(|(i, node)| (node.id.as_str(), i))
         .collect();
+    // A flow may name an endpoint that is no node (a typo in `from`/`to`). It
+    // gets an unresolved-looking cell of its own, so the flow stays visible.
+    for edge in &graph.edges {
+        for id in [edge.from.as_str(), edge.to.as_str()] {
+            if !index.contains_key(id) {
+                index.insert(id, cells.len());
+                cells.push(Cell {
+                    label: id.to_string(),
+                    look: Look::Unresolved,
+                    size: box_size(id),
+                    label_below: None,
+                    zone: None,
+                    tooltip: None,
+                });
+            }
+        }
+    }
     let mut merged: BTreeMap<(usize, usize), Vec<(String, EdgeCategory)>> = BTreeMap::new();
     for edge in &graph.edges {
-        let (Some(&from), Some(&to)) = (index.get(edge.from.as_str()), index.get(edge.to.as_str()))
-        else {
-            continue;
-        };
+        let (from, to) = (index[edge.from.as_str()], index[edge.to.as_str()]);
         merged
             .entry((from, to))
             .or_default()
@@ -347,6 +362,21 @@ mod tests {
             vec![flow("a", "b", "all", 0), flow("a", "b", "tcp", 22)],
         );
         assert!(s.arrows[0].emphasis.dashed && s.arrows[0].emphasis.bold);
+    }
+
+    #[test]
+    fn flow_to_an_undeclared_endpoint_keeps_its_arrow() {
+        // A typo in `from` must stay visible, as it does in the DOT output.
+        let s = scene(
+            vec![resource("res:a", "a", "ec2")],
+            vec![flow("res:ghost", "res:a", "tcp", 443)],
+        );
+        assert_eq!(s.cells.len(), 2);
+        assert_eq!(s.cells[1].look, Look::Unresolved);
+        assert_eq!(s.cells[1].label, "res:ghost");
+        assert_eq!(s.cells[1].zone, None);
+        assert_eq!(s.arrows.len(), 1);
+        assert_eq!((s.arrows[0].from, s.arrows[0].to), (1, 0));
     }
 
     #[test]

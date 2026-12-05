@@ -304,7 +304,8 @@ fn midpoint(path: &[Point]) -> Point {
 }
 
 /// Escape text for an XML attribute. Labels are plain text for draw.io
-/// (`html=0`), so a line break is a character reference, not markup.
+/// (`html=0`), so a line break is a character reference, not markup. A
+/// character XML forbids becomes U+FFFD.
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -314,6 +315,11 @@ fn escape(text: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\n' => out.push_str("&#10;"),
+            '\t' => out.push_str("&#9;"),
+            '\r' => out.push_str("&#13;"),
+            // XML 1.0 has no way to carry these, even as a reference: a file
+            // containing one does not open.
+            c if c < ' ' || c == '\u{FFFE}' || c == '\u{FFFF}' => out.push('\u{FFFD}'),
             c => out.push(c),
         }
     }
@@ -362,6 +368,17 @@ mod tests {
         assert_eq!(
             escape("a & <b> \"c\"\nd"),
             "a &amp; &lt;b&gt; &quot;c&quot;&#10;d"
+        );
+    }
+
+    #[test]
+    fn escape_never_emits_a_character_xml_forbids() {
+        // A control character is illegal in XML 1.0 even as a reference; tab and
+        // carriage return are legal but must be references to survive in an
+        // attribute.
+        assert_eq!(
+            escape("a\u{1}b\tc\rd\u{FFFE}"),
+            "a\u{FFFD}b&#9;c&#13;d\u{FFFD}"
         );
     }
 

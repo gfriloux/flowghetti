@@ -64,7 +64,8 @@ What differs from the DOT output:
 - Flows sharing a source and a destination are drawn as one arrow carrying one
   label line per flow.
 - Zones outside the VPC sit in the first column, so entry points read in the
-  flow direction; outbound flows loop back to them around the VPC.
+  flow direction. An outbound flow takes the same short path as an inbound one,
+  with its arrowhead on the outside end.
 - Zones are real draw.io containers: moving one moves what it holds.
 
 `--rankdir`, `--theme` and `--title` work as they do for DOT. AWS icons and the

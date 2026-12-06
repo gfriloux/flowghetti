@@ -118,10 +118,15 @@ fn elk_graph(scene: &Scene, direction: Direction) -> Value {
         .iter()
         .enumerate()
         .map(|(i, arrow)| {
+            let (from, to) = if backward(scene, i) {
+                (arrow.to, arrow.from)
+            } else {
+                (arrow.from, arrow.to)
+            };
             json!({
                 "id": format!("e{i}"),
-                "sources": [format!("n{}", arrow.from)],
-                "targets": [format!("n{}", arrow.to)],
+                "sources": [format!("n{from}")],
+                "targets": [format!("n{to}")],
                 "labels": [{
                     "text": arrow.labels.join("\n"),
                     "width": arrow.label_size.w,
@@ -156,6 +161,20 @@ fn elk_graph(scene: &Scene, direction: Direction) -> Value {
         "children": children,
         "edges": edges,
     })
+}
+
+/// Whether an arrow runs against the flow direction: it leaves the inside for
+/// a pinned (outside) zone. The engine is given such an arrow reversed, so it is
+/// routed like an inbound one instead of looping around the whole diagram; the
+/// route is flipped back when read, so the arrowhead still ends on the outside.
+fn backward(scene: &Scene, arrow: usize) -> bool {
+    let pinned = |cell: usize| {
+        scene.cells[cell]
+            .zone
+            .is_some_and(|z| scene.zones[z].kind != GroupKind::Vpc)
+    };
+    let arrow = &scene.arrows[arrow];
+    pinned(arrow.to) && !pinned(arrow.from)
 }
 
 fn number(value: &Value, key: &str) -> Result<f64, String> {
@@ -243,6 +262,9 @@ fn read_placement(scene: &Scene, output: &Value) -> Result<Placement, String> {
             let mut label = rect(&edge["labels"][0])?;
             label.x += origin.x;
             label.y += origin.y;
+            if backward(scene, e) {
+                points.reverse();
+            }
             arrows[e] = Some(Route { points, label });
         }
     }
@@ -326,6 +348,48 @@ mod tests {
         };
         let p = place(&scene, Direction::Right).unwrap();
         assert!(p.zones[0].x < p.zones[1].x);
+    }
+
+    #[test]
+    fn outbound_arrow_takes_the_short_way_back() {
+        // A flow leaving the VPC for a pinned zone must not loop around the
+        // diagram: it stays between its two ends, and still starts at its
+        // real source.
+        let scene = Scene {
+            zones: vec![
+                zone("External", GroupKind::External),
+                zone("VPC", GroupKind::Vpc),
+            ],
+            cells: vec![cell(Some(0)), cell(Some(1))],
+            arrows: vec![arrow(1, 0)],
+        };
+        let p = place(&scene, Direction::Right).unwrap();
+        let outside_right = p.zones[0].x + p.cells[0].x + p.cells[0].w;
+        let inside_left = p.zones[1].x + p.cells[1].x;
+        let route = &p.arrows[0].points;
+        assert!(
+            (route[0].x - inside_left).abs() < 0.01,
+            "starts on its source"
+        );
+        assert!((route[route.len() - 1].x - outside_right).abs() < 0.01);
+        for point in route {
+            assert!(point.x >= outside_right - 0.01 && point.x <= inside_left + 0.01);
+        }
+    }
+
+    #[test]
+    fn inbound_arrow_is_left_untouched() {
+        let scene = Scene {
+            zones: vec![
+                zone("External", GroupKind::External),
+                zone("VPC", GroupKind::Vpc),
+            ],
+            cells: vec![cell(Some(0)), cell(Some(1))],
+            arrows: vec![arrow(0, 1)],
+        };
+        let p = place(&scene, Direction::Right).unwrap();
+        let route = &p.arrows[0].points;
+        assert!(route[0].x < route[route.len() - 1].x);
     }
 
     #[test]

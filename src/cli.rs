@@ -26,6 +26,7 @@ pub enum Format {
 #[derive(Parser, Debug)]
 #[command(
     name = "flowghetti",
+    version,
     about = "Export glowwiththeflow Terraform code to a network-flow graph (Graphviz DOT or draw.io)"
 )]
 pub struct Cli {

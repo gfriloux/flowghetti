@@ -35,7 +35,14 @@ pub fn render(
     title: Option<&str>,
 ) -> crate::Result<String> {
     match format {
-        Format::Dot => Ok(to_dot(graph, rankdir, theme, legend, title)),
+        Format::Dot => {
+            // `rankdir` is emitted verbatim as a DOT attribute value: only the
+            // four Graphviz orientations may reach it.
+            if !matches!(rankdir, "LR" | "TB" | "RL" | "BT") {
+                return Err(crate::Error::InvalidRankdir(rankdir.to_string()));
+            }
+            Ok(to_dot(graph, rankdir, theme, legend, title))
+        }
         Format::Drawio => to_drawio(graph, rankdir, theme, title),
     }
 }

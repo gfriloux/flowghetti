@@ -19,7 +19,7 @@ fn main() -> ExitCode {
     match flowghetti::run(
         &cli.dir,
         format,
-        &cli.rankdir,
+        cli.rankdir.as_str(),
         theme,
         cli.legend,
         cli.title.as_deref(),

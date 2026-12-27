@@ -240,3 +240,19 @@ fn golden_drawio_options() {
         Some("staging / eu-west-1"),
     );
 }
+
+/// A `rankdir` outside the four Graphviz orientations must be refused, not
+/// spliced into the DOT output.
+#[test]
+fn dot_rejects_non_enum_rankdir() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let result = flowghetti::run(
+        &root.join("tests/fixtures/basique"),
+        Format::Dot,
+        "LR; bgcolor=\"red\"",
+        ThemeChoice::Light,
+        false,
+        None,
+    );
+    assert!(matches!(result, Err(flowghetti::Error::InvalidRankdir(_))));
+}

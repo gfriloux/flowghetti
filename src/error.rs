@@ -30,6 +30,9 @@ pub enum Error {
     )]
     NoModule,
 
+    #[error("invalid rankdir {0:?}: expected one of LR, TB, RL, BT")]
+    InvalidRankdir(String),
+
     #[error("draw.io layout failed: {0} (try --format dot)")]
     Layout(String),
 }

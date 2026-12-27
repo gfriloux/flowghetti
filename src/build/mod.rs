@@ -22,7 +22,8 @@ pub fn build(
     config: &FlowghettiConfig,
 ) -> Graph {
     let merges = resolve_merges(resources, &config.merge);
-    let groups_by_origin = resolve_groups(&config.groups);
+    let zone_ids = named_zone_ids(resources, &config.groups);
+    let groups_by_origin = resolve_groups(&config.groups, &zone_ids);
 
     let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
 
@@ -74,7 +75,7 @@ pub fn build(
     edges.dedup_by(|a, b| a.from == b.from && a.to == b.to && a.label() == b.label());
 
     let nodes: Vec<Node> = nodes.into_values().collect();
-    let groups = groups_for(resources, &nodes, &config.groups);
+    let groups = groups_for(resources, &nodes, &zone_ids);
     Graph {
         nodes,
         edges,
@@ -88,7 +89,7 @@ pub fn build(
 fn groups_for(
     resources: &[ResolvedResource],
     nodes: &[Node],
-    named: &BTreeMap<String, Vec<String>>,
+    named: &BTreeMap<String, String>,
 ) -> Vec<Group> {
     let mut groups = Vec::new();
     let used: BTreeSet<&str> = nodes.iter().filter_map(|n| n.group.as_deref()).collect();
@@ -105,10 +106,10 @@ fn groups_for(
     // Named zones keep the membership-driven rule: a configured zone that ended
     // up claiming no endpoint is not emitted. `named` is a BTreeMap, so iteration
     // is already in sorted (zone name) order.
-    for name in named.keys() {
-        if used.contains(name.as_str()) {
+    for (name, id) in named {
+        if used.contains(id.as_str()) {
             groups.push(Group {
-                id: name.clone(),
+                id: id.clone(),
                 label: name.clone(),
                 kind: GroupKind::Named,
             });
@@ -204,10 +205,48 @@ fn resource_id(key: &str) -> String {
     format!("res:{key}")
 }
 
-/// Invert the `groups` directives into an `origin reference → zone name` map.
+/// Zone id of every named zone (`zone name → id`). A name is its own id unless
+/// it would collide with a derived id (`vpc_<vpc>` of a declared resource, or the
+/// `external` zone); it is then prefixed with `zone_` (repeatedly, if needed)
+/// until it is unique among all zone ids. The label keeps the configured name.
+fn named_zone_ids(
+    resources: &[ResolvedResource],
+    named: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, String> {
+    let mut taken: BTreeSet<String> = resources
+        .iter()
+        .filter_map(|r| r.vpc.as_deref())
+        .map(vpc_group_id)
+        .collect();
+    taken.insert(EXTERNAL_GROUP.to_string());
+    // Names that keep their own id must not be taken by a renamed neighbour.
+    let mut ids = BTreeMap::new();
+    for name in named.keys() {
+        if !taken.contains(name) {
+            taken.insert(name.clone());
+            ids.insert(name.clone(), name.clone());
+        }
+    }
+    for name in named.keys() {
+        if !ids.contains_key(name) {
+            let mut id = format!("zone_{name}");
+            while taken.contains(&id) {
+                id = format!("zone_{id}");
+            }
+            taken.insert(id.clone());
+            ids.insert(name.clone(), id);
+        }
+    }
+    ids
+}
+
+/// Invert the `groups` directives into an `origin reference → zone id` map.
 /// An origin listed under several zones lands in the first by zone name (lexical
 /// order), keeping one endpoint in exactly one zone, deterministically.
-fn resolve_groups(groups: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, String> {
+fn resolve_groups(
+    groups: &BTreeMap<String, Vec<String>>,
+    zone_ids: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
     let mut by_origin = BTreeMap::new();
     // `groups` is a BTreeMap, so zones are visited in sorted name order; the
     // `or_insert` then makes the first such zone win for a shared origin.
@@ -215,7 +254,7 @@ fn resolve_groups(groups: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, St
         for origin in origins {
             by_origin
                 .entry(origin.clone())
-                .or_insert_with(|| name.clone());
+                .or_insert_with(|| zone_ids[name].clone());
         }
     }
     by_origin
@@ -595,5 +634,70 @@ mod tests {
         );
 
         assert_eq!(group_of(&graph, "cidr:198.51.100.0/24"), Some("Alpha"));
+    }
+
+    fn flow_from(origin: &str, to: &str) -> ResolvedFlow {
+        ResolvedFlow {
+            name: "f".to_string(),
+            from: Endpoint::Cidrs {
+                values: vec!["203.0.113.0/24".to_string()],
+                origin: Some(origin.to_string()),
+            },
+            to: Endpoint::Resource(to.to_string()),
+            port: PortSpec::Single(443),
+            protocol: "tcp".to_string(),
+        }
+    }
+
+    #[test]
+    fn named_zone_colliding_with_a_vpc_zone_gets_a_distinct_id() {
+        let mut app = resource("app");
+        app.vpc = Some("myvpc".to_string());
+        let mut config = FlowghettiConfig::default();
+        config
+            .groups
+            .insert("vpc_myvpc".to_string(), vec!["local.office".to_string()]);
+
+        let graph = build(&[app], &[flow_from("local.office", "app")], &config);
+
+        let ids: Vec<&str> = graph.groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["vpc_myvpc", "zone_vpc_myvpc"]);
+        // the named zone keeps its configured label, and each node sits in one zone
+        assert_eq!(graph.groups[1].label, "vpc_myvpc");
+        let cidr = graph
+            .nodes
+            .iter()
+            .find(|n| n.id.starts_with("cidr:"))
+            .unwrap();
+        assert_eq!(cidr.group.as_deref(), Some("zone_vpc_myvpc"));
+        let app = graph.nodes.iter().find(|n| n.id == "res:app").unwrap();
+        assert_eq!(app.group.as_deref(), Some("vpc_myvpc"));
+    }
+
+    #[test]
+    fn named_zone_called_external_does_not_merge_with_the_external_zone() {
+        let mut config = FlowghettiConfig::default();
+        config
+            .groups
+            .insert("external".to_string(), vec!["local.office".to_string()]);
+        let graph = build(
+            &[resource("app")],
+            &[flow_from("local.office", "app")],
+            &config,
+        );
+        let ids: Vec<&str> = graph.groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["zone_external"]);
+    }
+
+    #[test]
+    fn renamed_zone_ids_stay_unique() {
+        let mut app = resource("app");
+        app.vpc = Some("a".to_string());
+        let mut named = BTreeMap::new();
+        named.insert("vpc_a".to_string(), vec![]);
+        named.insert("zone_vpc_a".to_string(), vec![]);
+        let ids = named_zone_ids(&[app], &named);
+        assert_eq!(ids["zone_vpc_a"], "zone_vpc_a");
+        assert_eq!(ids["vpc_a"], "zone_zone_vpc_a");
     }
 }

@@ -83,6 +83,40 @@ pub fn load_scope(dir: &Path) -> Result<ModuleScope> {
     Ok(scope)
 }
 
+/// Maximum bracket nesting accepted in a source file. Real configurations stay
+/// far below this; the HCL parser recurses once per level and overflows the
+/// stack on hostile input (thousands of nested calls) well beyond it.
+const MAX_NESTING: usize = 64;
+
+/// Parse HCL text, refusing pathologically nested input up front with a clear
+/// error instead of letting the recursive parser abort the process.
+///
+/// Depth is estimated on the raw text (`(`, `[`, `{` minus closers, floored at
+/// zero), without understanding strings or comments: cheap, and only a file
+/// with more than [`MAX_NESTING`] net unclosed openers in prose is refused.
+fn parse_text(path: &Path, text: &str) -> Result<Body> {
+    let mut depth = 0usize;
+    for byte in text.bytes() {
+        match byte {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                if depth > MAX_NESTING {
+                    return Err(Error::TooDeeplyNested {
+                        path: path.display().to_string(),
+                        limit: MAX_NESTING,
+                    });
+                }
+            }
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    hcl::parse(text).map_err(|source| Error::Parse {
+        path: path.display().to_string(),
+        source,
+    })
+}
+
 /// Parse every `*.tf` file in `dir` into HCL bodies, in a deterministic order.
 fn parse_dir(dir: &Path) -> Result<Vec<Body>> {
     let mut paths = Vec::new();
@@ -109,10 +143,7 @@ fn parse_dir(dir: &Path) -> Result<Vec<Body>> {
                 path: path.display().to_string(),
                 source,
             })?;
-            hcl::parse(&text).map_err(|source| Error::Parse {
-                path: path.display().to_string(),
-                source,
-            })
+            parse_text(path, &text)
         })
         .collect()
 }
@@ -150,10 +181,7 @@ fn load_tfvars(dir: &Path) -> Result<BTreeMap<String, Expression>> {
             path: path.display().to_string(),
             source,
         })?;
-        let body = hcl::parse(&text).map_err(|source| Error::Parse {
-            path: path.display().to_string(),
-            source,
-        })?;
+        let body = parse_text(&path, &text)?;
         for (name, expr) in body_attributes(&body) {
             vars.insert(name.to_string(), expr.clone());
         }
@@ -349,5 +377,20 @@ module "net" {
         assert!(net.contains_key("allowed"));
         assert!(!net.contains_key("source"));
         assert!(!net.contains_key("version"));
+    }
+
+    #[test]
+    fn pathologically_nested_input_is_refused_not_parsed() {
+        let n = 20_000;
+        let src = format!("x = {}1{}\n", "f(".repeat(n), ")".repeat(n));
+        let err = parse_text(Path::new("deep.tf"), &src).unwrap_err();
+        assert!(matches!(err, Error::TooDeeplyNested { .. }), "{err}");
+    }
+
+    #[test]
+    fn moderate_nesting_still_parses() {
+        let n = 30;
+        let src = format!("x = {}1{}\n", "f(".repeat(n), ")".repeat(n));
+        assert!(parse_text(Path::new("ok.tf"), &src).is_ok());
     }
 }

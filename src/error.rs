@@ -25,6 +25,9 @@ pub enum Error {
         source: hcl::Error,
     },
 
+    #[error("{path}: brackets nested more than {limit} levels deep, refusing to parse")]
+    TooDeeplyNested { path: String, limit: usize },
+
     #[error(
         "no glowwiththeflow module found: expected a `module` block declaring both `ressources` and `flows`"
     )]

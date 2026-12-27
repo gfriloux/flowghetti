@@ -128,6 +128,21 @@ struct Ctx<'a> {
     caller: Option<&'a ModuleScope>,
 }
 
+/// Maximum nesting of expressions (function calls, `local.*`/`var.*`/module
+/// output hops) followed during resolution. Deeper than this, the expression is
+/// treated as unresolvable instead of risking a stack overflow on hostile input.
+const MAX_DEPTH: usize = 128;
+
+/// Traversal state threaded through the recursive resolution.
+#[derive(Default)]
+struct Walk {
+    /// References currently being resolved, to cut cycles
+    /// (`local.a = local.b`, `local.b = local.a`, module output loops).
+    visited: Vec<String>,
+    /// Current nesting depth, bounded by [`MAX_DEPTH`].
+    depth: usize,
+}
+
 /// Resolves expressions against the root scope, hopping into cached module
 /// scopes to follow `module.*.output` references.
 struct Resolver<'a> {
@@ -179,14 +194,22 @@ impl Resolver<'_> {
     /// Resolve a single scalar string: a literal, or one level of `local.*` /
     /// `var.*` indirection in the root scope. Anything else yields `None`.
     fn resolve_scalar(&self, expr: &Expression) -> Option<String> {
-        match expr {
-            Expression::String(s) => Some(s.clone()),
-            Expression::Traversal(traversal) => match local_or_var_ref(traversal)? {
-                (RefKind::Local, name) => self.resolve_scalar(self.root.locals.get(name)?),
-                (RefKind::Var, name) => self.resolve_scalar(self.root.variables.get(name)?),
-            },
-            _ => None,
+        let mut expr = expr;
+        // Follow the `local`/`var` chain iteratively; a cycle never reaches a
+        // literal, so the hop bound turns it into `None`.
+        for _ in 0..=MAX_DEPTH {
+            match expr {
+                Expression::String(s) => return Some(s.clone()),
+                Expression::Traversal(traversal) => {
+                    expr = match local_or_var_ref(traversal)? {
+                        (RefKind::Local, name) => self.root.locals.get(name)?,
+                        (RefKind::Var, name) => self.root.variables.get(name)?,
+                    };
+                }
+                _ => return None,
+            }
         }
+        None
     }
 
     fn resolve_source(&self, fields: &Object<ObjectKey, Expression>) -> Option<Endpoint> {
@@ -218,8 +241,7 @@ impl Resolver<'_> {
             args: None,
             caller: None,
         };
-        let mut visited = Vec::new();
-        let (values, origin) = self.resolve_string_list(expr, &ctx, &mut visited);
+        let (values, origin) = self.resolve_string_list(expr, &ctx, &mut Walk::default());
         match values {
             Some(values) if prefix => Endpoint::PrefixList { values, origin },
             Some(values) => Endpoint::Cidrs { values, origin },
@@ -236,7 +258,22 @@ impl Resolver<'_> {
         &self,
         expr: &Expression,
         ctx: &Ctx,
-        visited: &mut Vec<String>,
+        walk: &mut Walk,
+    ) -> (Option<Vec<String>>, Option<String>) {
+        if walk.depth >= MAX_DEPTH {
+            return (None, None);
+        }
+        walk.depth += 1;
+        let result = self.resolve_string_list_inner(expr, ctx, walk);
+        walk.depth -= 1;
+        result
+    }
+
+    fn resolve_string_list_inner(
+        &self,
+        expr: &Expression,
+        ctx: &Ctx,
+        walk: &mut Walk,
     ) -> (Option<Vec<String>>, Option<String>) {
         match expr {
             Expression::Array(items) => {
@@ -244,7 +281,7 @@ impl Resolver<'_> {
                 for item in items {
                     if let Some(s) = as_string(item) {
                         values.push(s);
-                    } else if let (Some(list), _) = self.resolve_string_list(item, ctx, visited) {
+                    } else if let (Some(list), _) = self.resolve_string_list(item, ctx, walk) {
                         // a reference/expression that resolves to a list (e.g. `local.*`)
                         values.extend(list);
                     } else if let Some(reference) = reference_str(item) {
@@ -256,22 +293,39 @@ impl Resolver<'_> {
                 }
                 (Some(values), None)
             }
-            Expression::FuncCall(call) => (self.eval_func(call, ctx, visited), None),
+            Expression::FuncCall(call) => (self.eval_func(call, ctx, walk), None),
             Expression::Traversal(traversal) => {
                 let reference = traversal_str(traversal);
                 if let Some((module, output)) = module_output_ref(traversal) {
                     return (
-                        self.resolve_module_output(&module, &output, ctx, visited),
+                        self.resolve_module_output(&module, &output, ctx, walk),
                         Some(reference),
                     );
                 }
                 let resolved = match local_or_var_ref(traversal) {
-                    Some((RefKind::Local, name)) => ctx
-                        .module
-                        .locals
-                        .get(name)
-                        .and_then(|target| self.resolve_string_list(target, ctx, visited).0),
-                    Some((RefKind::Var, name)) => self.resolve_var(name, ctx, visited),
+                    Some((RefKind::Local, name)) => {
+                        let key = scope_key(ctx, "local", name);
+                        match ctx.module.locals.get(name) {
+                            Some(target) if !walk.visited.contains(&key) => {
+                                walk.visited.push(key);
+                                let r = self.resolve_string_list(target, ctx, walk).0;
+                                walk.visited.pop();
+                                r
+                            }
+                            _ => None,
+                        }
+                    }
+                    Some((RefKind::Var, name)) => {
+                        let key = scope_key(ctx, "var", name);
+                        if walk.visited.contains(&key) {
+                            None
+                        } else {
+                            walk.visited.push(key);
+                            let r = self.resolve_var(name, ctx, walk);
+                            walk.visited.pop();
+                            r
+                        }
+                    }
                     None => None,
                 };
                 (resolved, Some(reference))
@@ -283,17 +337,17 @@ impl Resolver<'_> {
 
     /// Resolve `var.<name>`: a caller-supplied argument (resolved in the
     /// caller's scope) takes precedence over the module's own default.
-    fn resolve_var(&self, name: &str, ctx: &Ctx, visited: &mut Vec<String>) -> Option<Vec<String>> {
+    fn resolve_var(&self, name: &str, ctx: &Ctx, walk: &mut Walk) -> Option<Vec<String>> {
         if let Some(arg) = ctx.args.and_then(|args| args.get(name)) {
             let caller = Ctx {
                 module: ctx.caller.unwrap_or(ctx.module),
                 args: None,
                 caller: None,
             };
-            self.resolve_string_list(arg, &caller, visited).0
+            self.resolve_string_list(arg, &caller, walk).0
         } else {
             let default = ctx.module.variables.get(name)?;
-            self.resolve_string_list(default, ctx, visited).0
+            self.resolve_string_list(default, ctx, walk).0
         }
     }
 
@@ -305,10 +359,10 @@ impl Resolver<'_> {
         module: &str,
         output: &str,
         ctx: &Ctx,
-        visited: &mut Vec<String>,
+        walk: &mut Walk,
     ) -> Option<Vec<String>> {
         let key = format!("{module}.{output}");
-        if visited.contains(&key) {
+        if walk.visited.contains(&key) {
             return None;
         }
         let sub = self.modules.get(module)?;
@@ -318,25 +372,20 @@ impl Resolver<'_> {
             args: self.module_args.get(module),
             caller: Some(ctx.module),
         };
-        visited.push(key);
-        let result = self.resolve_string_list(value, &sub_ctx, visited).0;
-        visited.pop();
+        walk.visited.push(key);
+        let result = self.resolve_string_list(value, &sub_ctx, walk).0;
+        walk.visited.pop();
         result
     }
 
     /// Evaluate the subset of HCL functions used to compose CIDR lists
     /// (`flatten`, `concat`, `distinct`, `compact`, `sort`, `toset`, `tolist`,
     /// `setunion`). Any other function is left unresolved.
-    fn eval_func(
-        &self,
-        call: &FuncCall,
-        ctx: &Ctx,
-        visited: &mut Vec<String>,
-    ) -> Option<Vec<String>> {
+    fn eval_func(&self, call: &FuncCall, ctx: &Ctx, walk: &mut Walk) -> Option<Vec<String>> {
         let name = call.name.name.as_str();
         let mut values = match name {
             "flatten" | "concat" | "compact" | "tolist" | "toset" | "setunion" | "distinct"
-            | "sort" => self.combine_lists(&call.args, ctx, visited)?,
+            | "sort" => self.combine_lists(&call.args, ctx, walk)?,
             _ => return None,
         };
         if matches!(name, "distinct" | "toset" | "setunion") {
@@ -357,14 +406,20 @@ impl Resolver<'_> {
         &self,
         args: &[Expression],
         ctx: &Ctx,
-        visited: &mut Vec<String>,
+        walk: &mut Walk,
     ) -> Option<Vec<String>> {
         let mut values = Vec::new();
         for arg in args {
-            values.extend(self.resolve_string_list(arg, ctx, visited).0?);
+            values.extend(self.resolve_string_list(arg, ctx, walk).0?);
         }
         Some(values)
     }
+}
+
+/// Identity of a `local.*` / `var.*` reference within a module scope, for cycle
+/// detection (the same name in two modules is two different bindings).
+fn scope_key(ctx: &Ctx, kind: &str, name: &str) -> String {
+    format!("{:p}:{kind}.{name}", ctx.module)
 }
 
 /// Load the `.terraform/modules` cache into a name → scope map. Best-effort:
@@ -597,8 +652,7 @@ mod tests {
             args: None,
             caller: None,
         };
-        let mut visited = Vec::new();
-        resolver.resolve_string_list(&expr(src), &ctx, &mut visited)
+        resolver.resolve_string_list(&expr(src), &ctx, &mut Walk::default())
     }
 
     #[test]
@@ -852,5 +906,111 @@ mod tests {
             panic!("expected a traversal");
         };
         assert_eq!(traversal_str(&traversal), "module.cidrs.office");
+    }
+
+    fn resolver_for(scope: &ModuleScope) -> Resolver<'_> {
+        static NO_ARGS: ModuleArgs = ModuleArgs::new();
+        Resolver {
+            root: scope,
+            modules: BTreeMap::new(),
+            module_args: &NO_ARGS,
+        }
+    }
+
+    #[test]
+    fn self_referential_local_resolves_to_none() {
+        let scope = local_scope(&[("a", "local.a")]);
+        let resolver = resolver_for(&scope);
+        assert_eq!(resolver.resolve_scalar(&expr("local.a")), None);
+        let (values, origin) = resolve_in(&resolver, &scope, "local.a");
+        assert_eq!(values, None);
+        assert_eq!(origin.as_deref(), Some("local.a"));
+    }
+
+    #[test]
+    fn mutually_referential_locals_resolve_to_none() {
+        let scope = local_scope(&[("a", "local.b"), ("b", "local.a")]);
+        let resolver = resolver_for(&scope);
+        assert_eq!(resolver.resolve_scalar(&expr("local.a")), None);
+        assert_eq!(resolve_in(&resolver, &scope, "local.a").0, None);
+        // inside a list, the unresolvable reference is kept as an opaque value
+        assert_eq!(
+            resolve_in(&resolver, &scope, "flatten([local.b])").0,
+            Some(vec!["local.b".to_string()])
+        );
+    }
+
+    #[test]
+    fn self_referential_variable_default_resolves_to_none() {
+        let mut scope = ModuleScope::default();
+        scope.variables.insert("v".to_string(), expr("var.v"));
+        scope.variables.insert("w".to_string(), expr("[var.x]"));
+        scope.variables.insert("x".to_string(), expr("var.w"));
+        let resolver = resolver_for(&scope);
+        assert_eq!(resolver.resolve_scalar(&expr("var.v")), None);
+        assert_eq!(resolve_in(&resolver, &scope, "var.v").0, None);
+        assert_eq!(
+            resolve_in(&resolver, &scope, "var.w").0,
+            Some(vec!["var.x".to_string()])
+        );
+    }
+
+    #[test]
+    fn self_referential_list_with_fanout_terminates() {
+        // Each level references itself twice: only a cycle guard (not a depth
+        // cap alone) keeps this from exploding exponentially.
+        let scope = local_scope(&[("a", "[local.a, local.a]")]);
+        let resolver = resolver_for(&scope);
+        assert_eq!(
+            resolve_in(&resolver, &scope, "local.a").0,
+            Some(vec!["local.a".to_string(), "local.a".to_string()])
+        );
+    }
+
+    #[test]
+    fn diamond_references_are_not_mistaken_for_cycles() {
+        let scope = local_scope(&[
+            ("base", r#"["10.0.0.0/8"]"#),
+            ("l", "local.base"),
+            ("r", "local.base"),
+        ]);
+        let resolver = resolver_for(&scope);
+        let (values, _) = resolve_in(&resolver, &scope, "concat(local.l, local.r)");
+        assert_eq!(
+            values,
+            Some(vec!["10.0.0.0/8".to_string(), "10.0.0.0/8".to_string()])
+        );
+    }
+
+    #[test]
+    fn deeply_nested_function_calls_degrade_instead_of_overflowing() {
+        // Non-cyclic: pure nesting depth. Built by hand: the HCL parser itself
+        // is guarded separately (see `parse`), and the resolver must hold on
+        // its own.
+        let mut expression = expr("local.a");
+        for _ in 0..1_000 {
+            expression = Expression::from(FuncCall::builder("flatten").arg(expression).build());
+        }
+        let scope = local_scope(&[("a", r#"["10.0.0.0/8"]"#)]);
+        let resolver = resolver_for(&scope);
+        let ctx = Ctx {
+            module: &scope,
+            args: None,
+            caller: None,
+        };
+        let result = resolver.resolve_string_list(&expression, &ctx, &mut Walk::default());
+        assert_eq!(result, (None, None));
+    }
+
+    #[test]
+    fn reasonable_nesting_still_resolves() {
+        let n = 20;
+        let src = format!("{}local.a{}", "flatten(".repeat(n), ")".repeat(n));
+        let scope = local_scope(&[("a", r#"["10.0.0.0/8"]"#)]);
+        let resolver = resolver_for(&scope);
+        assert_eq!(
+            resolve_in(&resolver, &scope, &src).0,
+            Some(vec!["10.0.0.0/8".to_string()])
+        );
     }
 }

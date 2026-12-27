@@ -205,6 +205,12 @@ programme** — on dégrade proprement en nœud symbolique.
    Les `var` du sous-module **passées en argument par l'appelant** sont
    propagées (résolues dans la portée de l'appelant) ; au-delà d'un niveau
    d'imbrication, la résolution dégrade en symbolique.
+   `modules.json` est une entrée non fiable : un `Dir` n'est suivi que s'il est
+   relatif et, canonicalisé, reste dans le dépôt englobant (premier ancêtre du
+   dossier analysé, lui inclus, contenant `.git` — dossier ou fichier ; à
+   défaut, le dossier analysé lui-même). Les modules locaux d'un dossier frère
+   du même dépôt sont donc suivis ; chemins absolus, sorties du dépôt et
+   symlinks sortants sont ignorés (dégradation en symbolique).
 5. **Non résoluble** (`data.*`, module absent du cache, expression trop
    complexe) → **nœud symbolique** étiqueté par la référence.
 

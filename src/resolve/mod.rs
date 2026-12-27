@@ -439,11 +439,44 @@ fn load_module_cache(root_dir: &Path) -> BTreeMap<String, ModuleScope> {
         if entry.key.is_empty() {
             continue;
         }
-        if let Ok(scope) = parse::load_scope(&root_dir.join(&entry.dir)) {
+        // `modules.json` is repo content, hence untrusted: never follow a `Dir`
+        // that leaves the analysed tree.
+        let Some(dir) = contained_module_dir(root_dir, &entry.dir) else {
+            continue;
+        };
+        if let Ok(scope) = parse::load_scope(&dir) {
             cache.insert(entry.key, scope);
         }
     }
     cache
+}
+
+/// The containment boundary for module directories: the nearest ancestor of
+/// `root` (itself included) holding a `.git` entry (directory or file, so
+/// worktrees and submodules count), or `root` when there is none. Both are
+/// canonical paths.
+fn module_boundary(root: &Path) -> std::path::PathBuf {
+    root.ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(root)
+        .to_path_buf()
+}
+
+/// Join a manifest `Dir` onto `root_dir`, returning it only when it is a
+/// relative path that, once canonicalised (symlinks resolved), stays inside the
+/// [`module_boundary`] of the analysed root: local modules in a sibling
+/// directory of the same repository are followed, anything outside is not.
+/// Absolute paths, escapes and symlink escapes yield `None`, as does a path
+/// that does not exist.
+fn contained_module_dir(root_dir: &Path, dir: &str) -> Option<std::path::PathBuf> {
+    let dir = Path::new(dir);
+    if dir.is_absolute() {
+        return None;
+    }
+    let root = root_dir.canonicalize().ok()?;
+    let boundary = module_boundary(&root);
+    let joined = root.join(dir).canonicalize().ok()?;
+    joined.starts_with(&boundary).then_some(joined)
 }
 
 #[derive(serde::Deserialize)]

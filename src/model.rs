@@ -64,7 +64,8 @@ pub enum NodeKind {
 pub enum PortSpec {
     Single(i64),
     Range(i64, i64),
-    /// Neither `port` nor `port_range` was usable.
+    /// Neither `port` nor `port_range` was usable: absent, or present but not
+    /// resolvable to numbers (`resolve` then warns on stderr).
     Any,
 }
 

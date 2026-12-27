@@ -170,13 +170,21 @@ impl Resolver<'_> {
                 continue;
             };
             out.push(ResolvedFlow {
-                name,
                 from,
                 to,
-                port: resolve_port(fields),
-                protocol: get(fields, "protocol")
-                    .and_then(as_string)
-                    .unwrap_or_else(|| "tcp".to_string()),
+                port: self.resolve_port(fields).unwrap_or_else(|unresolved| {
+                    eprintln!(
+                        "flowghetti: flow {name:?}: {unresolved} cannot be resolved to a port number — port left unspecified"
+                    );
+                    PortSpec::Any
+                }),
+                protocol: self.resolve_protocol(fields).unwrap_or_else(|reference| {
+                    eprintln!(
+                        "flowghetti: flow {name:?}: protocol `{reference}` cannot be resolved — kept as written"
+                    );
+                    reference
+                }),
+                name,
             });
         }
     }
@@ -191,25 +199,78 @@ impl Resolver<'_> {
         self.resolve_scalar(expr).or_else(|| reference_str(expr))
     }
 
-    /// Resolve a single scalar string: a literal, or one level of `local.*` /
-    /// `var.*` indirection in the root scope. Anything else yields `None`.
+    /// Resolve a single scalar string: a literal, or a chain of `local.*` /
+    /// `var.*` indirections in the root scope. Anything else yields `None`.
     fn resolve_scalar(&self, expr: &Expression) -> Option<String> {
+        as_string(self.resolve_value(expr)?)
+    }
+
+    /// Follow a chain of `local.*` / `var.*` indirections in the root scope
+    /// down to the first expression that is not such a reference. `None` when
+    /// a reference of the chain is not declared, or when the chain loops.
+    fn resolve_value<'e>(&'e self, expr: &'e Expression) -> Option<&'e Expression> {
         let mut expr = expr;
-        // Follow the `local`/`var` chain iteratively; a cycle never reaches a
-        // literal, so the hop bound turns it into `None`.
+        // Iterative: a cycle never leaves the chain, so the hop bound turns it
+        // into `None`.
         for _ in 0..=MAX_DEPTH {
-            match expr {
-                Expression::String(s) => return Some(s.clone()),
-                Expression::Traversal(traversal) => {
-                    expr = match local_or_var_ref(traversal)? {
-                        (RefKind::Local, name) => self.root.locals.get(name)?,
-                        (RefKind::Var, name) => self.root.variables.get(name)?,
-                    };
-                }
-                _ => return None,
-            }
+            let Expression::Traversal(traversal) = expr else {
+                return Some(expr);
+            };
+            expr = match local_or_var_ref(traversal) {
+                Some((RefKind::Local, name)) => self.root.locals.get(name)?,
+                Some((RefKind::Var, name)) => self.root.variables.get(name)?,
+                None => return Some(expr),
+            };
         }
         None
+    }
+
+    /// Resolve `expr` to a port number (literal, or through `local.*` /
+    /// `var.*`). `Err` carries the expression as written, for the warning.
+    fn resolve_port_number(&self, expr: &Expression) -> Result<i64, String> {
+        self.resolve_value(expr)
+            .and_then(as_number)
+            .ok_or_else(|| describe(expr))
+    }
+
+    /// The port(s) of a flow: `port`, else `port_range`, else [`PortSpec::Any`].
+    ///
+    /// `Err` when an attribute is present but has no usable value (unresolved
+    /// reference, wrong type); it carries what could not be resolved. A range
+    /// with one unusable bound is unusable as a whole — a bound is never made
+    /// up.
+    fn resolve_port(&self, fields: &Object<ObjectKey, Expression>) -> Result<PortSpec, String> {
+        if let Some(port) = get(fields, "port") {
+            return self
+                .resolve_port_number(port)
+                .map(PortSpec::Single)
+                .map_err(|what| format!("port `{what}`"));
+        }
+        let Some(range) = get(fields, "port_range") else {
+            return Ok(PortSpec::Any);
+        };
+        let bounds = self
+            .resolve_value(range)
+            .and_then(as_object)
+            .ok_or_else(|| format!("port_range `{}`", describe(range)))?;
+        let bound = |name: &str| match get(bounds, name) {
+            Some(expr) => self
+                .resolve_port_number(expr)
+                .map_err(|what| format!("port_range.{name} `{what}`")),
+            None => Err(format!("port_range.{name} (missing)")),
+        };
+        Ok(PortSpec::Range(bound("from")?, bound("to")?))
+    }
+
+    /// The protocol of a flow: `tcp` when the attribute is absent, its value
+    /// when it resolves. `Err` when it is present but does not resolve to a
+    /// string; it carries the expression as written, which the caller keeps
+    /// as the protocol so the edge never shows a made-up one.
+    fn resolve_protocol(&self, fields: &Object<ObjectKey, Expression>) -> Result<String, String> {
+        match get(fields, "protocol") {
+            None => Ok("tcp".to_string()),
+            Some(expr) => self.resolve_scalar(expr).ok_or_else(|| describe(expr)),
+        }
     }
 
     fn resolve_source(&self, fields: &Object<ObjectKey, Expression>) -> Option<Endpoint> {
@@ -517,18 +578,6 @@ fn resolve_resources(expr: &Expression, vpc: Option<&str>, out: &mut Vec<Resolve
     }
 }
 
-fn resolve_port(fields: &Object<ObjectKey, Expression>) -> PortSpec {
-    if let Some(port) = get(fields, "port").and_then(as_number) {
-        return PortSpec::Single(port);
-    }
-    if let Some(range) = get(fields, "port_range").and_then(as_object) {
-        let from = get(range, "from").and_then(as_number).unwrap_or(0);
-        let to = get(range, "to").and_then(as_number).unwrap_or(0);
-        return PortSpec::Range(from, to);
-    }
-    PortSpec::Any
-}
-
 /// Match a `module.<name>.<output>` traversal.
 fn module_output_ref(traversal: &Traversal) -> Option<(String, String)> {
     let Expression::Variable(root) = &traversal.expr else {
@@ -573,6 +622,12 @@ fn reference_str(expr: &Expression) -> Option<String> {
         Expression::Variable(var) => Some(var.as_str().to_string()),
         _ => None,
     }
+}
+
+/// An expression as shown in a warning or kept in place of an unresolved
+/// value: the reference as written, or a placeholder for anything else.
+fn describe(expr: &Expression) -> String {
+    reference_str(expr).unwrap_or_else(|| "<unresolved>".to_string())
 }
 
 fn traversal_str(traversal: &Traversal) -> String {
@@ -948,6 +1003,115 @@ mod tests {
             modules: BTreeMap::new(),
             module_args: &NO_ARGS,
         }
+    }
+
+    /// One flow's fields, parsed from an HCL object.
+    fn flow_fields(src: &str) -> Object<ObjectKey, Expression> {
+        match expr(src) {
+            Expression::Object(fields) => fields,
+            _ => panic!("expected an object"),
+        }
+    }
+
+    fn port_scope() -> ModuleScope {
+        let mut scope = local_scope(&[
+            ("lo", "10000"),
+            ("via_var", "var.https"),
+            ("range", "{ from = 22, to = var.hi }"),
+            ("loop", "local.loop"),
+            ("word", r#""https""#),
+        ]);
+        for (name, value) in [("https", "443"), ("hi", "10100"), ("proto", r#""udp""#)] {
+            scope.variables.insert(name.to_string(), expr(value));
+        }
+        scope
+    }
+
+    #[test]
+    fn port_resolves_through_local_and_var() {
+        let scope = port_scope();
+        let resolver = resolver_for(&scope);
+        let port = |src: &str| resolver.resolve_port(&flow_fields(src));
+
+        assert_eq!(port("{ port = 443 }"), Ok(PortSpec::Single(443)));
+        assert_eq!(port("{ port = var.https }"), Ok(PortSpec::Single(443)));
+        assert_eq!(port("{ port = local.via_var }"), Ok(PortSpec::Single(443)));
+        assert_eq!(
+            port("{ port_range = { from = local.lo, to = var.hi } }"),
+            Ok(PortSpec::Range(10000, 10100))
+        );
+        assert_eq!(
+            port("{ port_range = local.range }"),
+            Ok(PortSpec::Range(22, 10100))
+        );
+        // neither attribute: any port, and nothing to report
+        assert_eq!(port("{ to = \"app\" }"), Ok(PortSpec::Any));
+    }
+
+    #[test]
+    fn unresolvable_port_is_reported_never_zeroed() {
+        let scope = port_scope();
+        let resolver = resolver_for(&scope);
+        let port = |src: &str| resolver.resolve_port(&flow_fields(src));
+
+        assert_eq!(
+            port("{ port = var.missing }"),
+            Err("port `var.missing`".to_string())
+        );
+        assert_eq!(
+            port("{ port = data.aws_x.y.port }"),
+            Err("port `data.aws_x.y.port`".to_string())
+        );
+        // a cycle and a wrong type are unusable too
+        assert_eq!(
+            port("{ port = local.loop }"),
+            Err("port `local.loop`".to_string())
+        );
+        assert_eq!(
+            port("{ port = local.word }"),
+            Err("port `local.word`".to_string())
+        );
+        // one bad bound drops the whole range
+        assert_eq!(
+            port("{ port_range = { from = var.missing, to = var.hi } }"),
+            Err("port_range.from `var.missing`".to_string())
+        );
+        assert_eq!(
+            port("{ port_range = { from = 1, to = module.m.hi } }"),
+            Err("port_range.to `module.m.hi`".to_string())
+        );
+        assert_eq!(
+            port("{ port_range = { from = 1 } }"),
+            Err("port_range.to (missing)".to_string())
+        );
+        assert_eq!(
+            port("{ port_range = var.missing }"),
+            Err("port_range `var.missing`".to_string())
+        );
+        // an unusable `port` is not papered over by a usable `port_range`
+        assert_eq!(
+            port("{ port = var.missing, port_range = { from = 1, to = 2 } }"),
+            Err("port `var.missing`".to_string())
+        );
+    }
+
+    #[test]
+    fn protocol_resolves_or_keeps_its_reference() {
+        let scope = port_scope();
+        let resolver = resolver_for(&scope);
+        let protocol = |src: &str| resolver.resolve_protocol(&flow_fields(src));
+
+        assert_eq!(protocol("{ port = 53 }"), Ok("tcp".to_string()));
+        assert_eq!(protocol(r#"{ protocol = "udp" }"#), Ok("udp".to_string()));
+        assert_eq!(protocol("{ protocol = var.proto }"), Ok("udp".to_string()));
+        assert_eq!(
+            protocol("{ protocol = var.missing }"),
+            Err("var.missing".to_string())
+        );
+        assert_eq!(
+            protocol("{ protocol = 6 }"),
+            Err("<unresolved>".to_string())
+        );
     }
 
     #[test]

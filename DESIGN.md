@@ -214,6 +214,14 @@ programme** — on dégrade proprement en nœud symbolique.
 5. **Non résoluble** (`data.*`, module absent du cache, expression trop
    complexe) → **nœud symbolique** étiqueté par la référence.
 
+Les scalaires d'un flux — `port`, `port_range` (l'objet et chacune de ses
+bornes) et `protocol` — suivent les niveaux 1 à 3 (littéral, `local.*`, `var.*`)
+dans la portée racine. Une valeur présente mais non résoluble n'est **jamais
+remplacée par une valeur inventée** (`0`, `tcp`) : le port dégrade en « pas de
+port » (une plage dont une borne manque est abandonnée en entier), le protocole
+garde la référence telle qu'écrite (`var.proto/443`), et un warning sur stderr
+nomme le flux et l'expression.
+
 Lors de la résolution, un sous-ensemble de **fonctions HCL de composition de
 listes** est évalué — `flatten`, `concat`, `distinct`, `compact`, `sort`,
 `toset`, `tolist`, `setunion` — afin qu'un output construit par

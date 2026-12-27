@@ -439,11 +439,30 @@ fn load_module_cache(root_dir: &Path) -> BTreeMap<String, ModuleScope> {
         if entry.key.is_empty() {
             continue;
         }
-        if let Ok(scope) = parse::load_scope(&root_dir.join(&entry.dir)) {
+        // `modules.json` is repo content, hence untrusted: never follow a `Dir`
+        // that leaves the analysed tree.
+        let Some(dir) = contained_module_dir(root_dir, &entry.dir) else {
+            continue;
+        };
+        if let Ok(scope) = parse::load_scope(&dir) {
             cache.insert(entry.key, scope);
         }
     }
     cache
+}
+
+/// Join a manifest `Dir` onto `root_dir`, returning it only when it is a
+/// relative path that, once canonicalised (symlinks resolved), stays inside the
+/// canonicalised root. Absolute paths, `..` escapes and symlink escapes yield
+/// `None`, as does a path that does not exist.
+fn contained_module_dir(root_dir: &Path, dir: &str) -> Option<std::path::PathBuf> {
+    let dir = Path::new(dir);
+    if dir.is_absolute() {
+        return None;
+    }
+    let root = root_dir.canonicalize().ok()?;
+    let joined = root.join(dir).canonicalize().ok()?;
+    joined.starts_with(&root).then_some(joined)
 }
 
 #[derive(serde::Deserialize)]
